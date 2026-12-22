@@ -87,7 +87,7 @@ const server = http.createServer((req, res) => {
         .filter((m) => m.parts[0].text);
       while (contents.length && contents[0].role !== "user") contents.shift();
       if (!contents.length) return send({});
-      const t0 = Date.now(); const reply = await askGemini(contents); const want = 5000 + Math.random() * 1000; await new Promise((r) => setTimeout(r, Math.max(0, want - (Date.now() - t0))));
+      const t0 = Date.now(); const reply = await askGemini(contents); const want = 10000 + Math.random() * 2000; await new Promise((r) => setTimeout(r, Math.max(0, want - (Date.now() - t0))));
       send(reply ? { reply } : {});
     });
     return;
