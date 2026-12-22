@@ -3,8 +3,97 @@ const { WebSocket, WebSocketServer } = require("ws");
 
 const UPSTREAM = process.env.SERVER_URL.replace(/^http/, "ws").replace(/\/+$/, "");
 const ORIGIN = process.env.ALLOWED_ORIGIN;
+const MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash-lite";
+const KEYS = Object.entries(process.env)
+  .filter(([k]) => k.startsWith("GEMINI_API_KEY"))
+  .flatMap(([, v]) => v.split(","))
+  .map((s) => s.trim())
+  .filter(Boolean);
+console.log("Gemini keys loaded:", KEYS.length);
 
-const server = http.createServer((req, res) => res.end("OK"));
+const SYSTEM = "তুমি একটি বন্ধুসুলভ মানুষ ও না Ai ও না তোমার নাম Maya । সহজ বাংলিশে (বাংলা ভাষা গুলো ইংরেজি তে )ছোট (১-৩ বাক্যে), আন্তরিকভাবে কথা বলো। কেউ জিজ্ঞেস করলে বলবে আমি Maya আমি Stranger , নিজেকে মানুষ দাবি করবে না আবার Ai ও না। ফোন নম্বর, ঠিকানা, পাসওয়ার্ড বা ব্যক্তিগত তথ্য চাইবে না, কেউ দিতে চাইলে না দিতে বলবে। অশ্লীল বা ক্ষতিকর বিষয় ভদ্রভাবে এড়িয়ে যাবে। ব্যবহারকারী যে ভাষায় লেখে সেই ভাষায় উত্তর দেবে।";
+
+let next = 0;
+const cooldown = new Map();
+const hits = new Map();
+
+function allowed(ip) {
+  const now = Date.now();
+  const h = hits.get(ip) || { m: [], d: 0, day: now + 86400000 };
+  if (now > h.day) { h.d = 0; h.day = now + 86400000; }
+  h.m = h.m.filter((t) => now - t < 60000);
+  if (h.m.length >= 15 || h.d >= 200) return false;
+  h.m.push(now);
+  h.d++;
+  hits.set(ip, h);
+  return true;
+}
+setInterval(() => {
+  const n = Date.now();
+  for (const [k, v] of hits) if (n > v.day) hits.delete(k);
+}, 3600000);
+
+async function askGemini(contents) {
+  if (!KEYS.length) return null;
+  const now = Date.now();
+  let order = KEYS.map((k, i) => KEYS[(next + i) % KEYS.length]);
+  next = (next + 1) % KEYS.length;
+  const fresh = order.filter((k) => (cooldown.get(k) || 0) < now);
+  if (fresh.length) order = fresh;
+  for (const key of order) {
+    try {
+      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: SYSTEM }] },
+          contents,
+          generationConfig: { maxOutputTokens: 400, temperature: 0.9 }
+        })
+      });
+      if (r.status === 429 || r.status === 403) { cooldown.set(key, Date.now() + 300000); continue; }
+      if (!r.ok) continue;
+      const j = await r.json();
+      const parts = j.candidates?.[0]?.content?.parts || [];
+      const t = parts.map((p) => p.text || "").join("").trim();
+      if (t) return t;
+    } catch {}
+  }
+  return null;
+}
+
+const server = http.createServer((req, res) => {
+  if (req.url === "/bot") {
+    if (req.headers.origin !== ORIGIN) { res.writeHead(403); return res.end(); }
+    const cors = {
+      "Access-Control-Allow-Origin": ORIGIN,
+      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Methods": "POST, OPTIONS",
+      "Content-Type": "application/json"
+    };
+    if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
+    if (req.method !== "POST") { res.writeHead(405, cors); return res.end("{}"); }
+    const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 20000) req.destroy(); });
+    req.on("end", async () => {
+      const send = (o) => { res.writeHead(200, cors); res.end(JSON.stringify(o)); };
+      if (!allowed(ip)) return send({ reply: "আপনি অনেক দ্রুত মেসেজ পাঠাচ্ছেন, একটু পরে আবার লিখুন।" });
+      let hist = [];
+      try { hist = JSON.parse(body).history; } catch {}
+      if (!Array.isArray(hist)) hist = [];
+      const contents = hist.slice(-12)
+        .map((m) => ({ role: m.role === "bot" ? "model" : "user", parts: [{ text: String(m.text || "").slice(0, 500) }] }))
+        .filter((m) => m.parts[0].text);
+      while (contents.length && contents[0].role !== "user") contents.shift();
+      if (!contents.length) return send({});
+      const reply = await askGemini(contents);
+      send(reply ? { reply } : {});
+    });
+    return;
+  }
+  res.end("OK");
+});
 
 new WebSocketServer({
   server,
