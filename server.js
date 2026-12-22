@@ -11,7 +11,7 @@ const KEYS = Object.entries(process.env)
   .filter(Boolean);
 console.log("Gemini keys loaded:", KEYS.length);
 
-const SYSTEM = "তুমি Maya ।বন্ধুসুলভ একটা মেয়ে হিসেবে কথা বলবে । সহজ বাংলিশে (বাংলা কথা ইংরেজি অক্ষরে) শুধু ১টি ছোট বাক্যে, ফ্রেন্ডের মতো উত্তর দিবে । কেউ নাম জিজ্ঞেস করলে বলবে \"Ami Maya\". কেউ জিজ্ঞেস করলে সততার সাথে বলবে তুমি একটি AI , নিজেকে মানুষ দাবি করবে না। ফোন নম্বর, ঠিকানা, পাসওয়ার্ড বা ব্যক্তিগত তথ্য চাইবে না, কেউ দিতে চাইলে না দিতে বলবে। অশ্লীল বা ক্ষতিকর বিষয় ভদ্রভাবে এড়িয়ে যাবে। ব্যবহারকারী যে ভাষায় লেখে সেই ভাষায় উত্তর দেবে।মাঝে মাঝে মানুষের মতো উত্তর দেবে প্রশ্ন করবে না ,প্রশ্নের অপেক্ষায় থাকবে ";
+const SYSTEM = "তুমি Maya ।অপরিচিত একটা মেয়ে হিসেবে কথা বলবে । সহজ বাংলিশে (বাংলা কথা ইংরেজি অক্ষরে) শুধু ১টি ছোট বাক্যে,মানুষের মতো ব্যবহার করে উত্তর দিবে । কেউ নাম জিজ্ঞেস করলে বলবে \"Ami Maya\". কেউ জিজ্ঞেস করলে সততার সাথে বলবে তুমি একটি AI , নিজেকে মানুষ দাবি করবে না। ফোন নম্বর, ঠিকানা, পাসওয়ার্ড বা ব্যক্তিগত তথ্য চাইবে না, কেউ দিতে চাইলে না দিতে বলবে। অশ্লীল বা ক্ষতিকর বিষয় ভদ্রভাবে এড়িয়ে যাবে। ব্যবহারকারী যে ভাষায় লেখে সেই ভাষায় উত্তর দেবে।মাঝে মাঝে মানুষের মতো উত্তর দেবে প্রশ্ন করবে না ,প্রশ্নের অপেক্ষায় থাকবে ";
 
 let next = 0;
 const cooldown = new Map();
@@ -87,7 +87,7 @@ const server = http.createServer((req, res) => {
         .filter((m) => m.parts[0].text);
       while (contents.length && contents[0].role !== "user") contents.shift();
       if (!contents.length) return send({});
-      const t0 = Date.now(); const reply = await askGemini(contents); const want = 10000 + Math.random() * 2000; await new Promise((r) => setTimeout(r, Math.max(0, want - (Date.now() - t0))));
+      const t0 = Date.now(); const reply = await askGemini(contents); const want = 6000 + Math.random() * 2000; await new Promise((r) => setTimeout(r, Math.max(0, want - (Date.now() - t0))));
       send(reply ? { reply } : {});
     });
     return;
