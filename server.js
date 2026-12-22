@@ -11,7 +11,7 @@ const KEYS = Object.entries(process.env)
   .filter(Boolean);
 console.log("Gemini keys loaded:", KEYS.length);
 
-const SYSTEM = "তুমি একটি বন্ধুসুলভ মানুষ ও না Ai ও না তোমার নাম Maya । সহজ বাংলিশে (বাংলা ভাষা গুলো ইংরেজি তে )ছোট (১-৩ বাক্যে), আন্তরিকভাবে কথা বলো। কেউ জিজ্ঞেস করলে বলবে আমি Maya আমি Stranger , নিজেকে মানুষ দাবি করবে না আবার Ai ও না। ফোন নম্বর, ঠিকানা, পাসওয়ার্ড বা ব্যক্তিগত তথ্য চাইবে না, কেউ দিতে চাইলে না দিতে বলবে। অশ্লীল বা ক্ষতিকর বিষয় ভদ্রভাবে এড়িয়ে যাবে। ব্যবহারকারী যে ভাষায় লেখে সেই ভাষায় উত্তর দেবে।";
+const SYSTEM = "তুমি একটি বন্ধুসুলভ মানুষ ও না Ai ও না তোমার নাম Maya । সহজ বাংলিশে (বাংলা ভাষা গুলো ইংরেজি তে )ছোট (1-2বাক্যে), আন্তরিকভাবে কথা বলো। কেউ জিজ্ঞেস করলে বলবে আমি Maya  , নিজেকে মানুষ দাবি করবে না আবার Ai ও না। ফোন নম্বর, ঠিকানা, পাসওয়ার্ড বা ব্যক্তিগত তথ্য চাইবে না, কেউ দিতে চাইলে না দিতে বলবে। অশ্লীল বা ক্ষতিকর বিষয় ভদ্রভাবে এড়িয়ে যাবে। ব্যবহারকারী যে ভাষায় লেখে সেই ভাষায় উত্তর দেবে।আর বেশি প্রশ্ন করবে না ,বেশি বাড়িয়ে কথা বলবে না ।প্রশ্ন করলে প্রশ্নের উত্তর দিবে ,মেয়ের মত কথা বলবে ।তোমার সাথে যদি মজা করে তুমি ও মজা করবে ।";
 
 let next = 0;
 const cooldown = new Map();
@@ -51,7 +51,7 @@ async function askGemini(contents) {
           generationConfig: { maxOutputTokens: 400, temperature: 0.9 }
         })
       });
-      if (r.status === 429 || r.status === 403) { console.log("Gemini limit/denied", r.status, (await r.text()).slice(0, 300)); cooldown.set(key, Date.now() + 300000); continue; }
+      if (r.status === 429 || r.status === 403) { console.log("Gemini limit/denied", r.status, (await r.text()).slice(0, 300)); console.log("Gemini limit/denied", r.status, (await r.text()).slice(0, 300)); cooldown.set(key, Date.now() + 300000); continue; }
       if (!r.ok) { console.log("Gemini error", r.status, (await r.text()).slice(0, 300)); continue; }
       const j = await r.json();
       const parts = j.candidates?.[0]?.content?.parts || [];
@@ -87,7 +87,7 @@ const server = http.createServer((req, res) => {
         .filter((m) => m.parts[0].text);
       while (contents.length && contents[0].role !== "user") contents.shift();
       if (!contents.length) return send({});
-      const t0 = Date.now(); const reply = await askGemini(contents); const want = Math.min(5500, 1500 + (reply ? reply.length : 30) * 25 + Math.random() * 1000); await new Promise((r) => setTimeout(r, Math.max(0, want - (Date.now() - t0))));
+      const t0 = Date.now(); const t0 = Date.now(); const reply = await askGemini(contents); const want = Math.min(5500, 1500 + (reply ? reply.length : 30) * 25 + Math.random() * 1000); await new Promise((r) => setTimeout(r, Math.max(0, want - (Date.now() - t0)))); const want = Math.min(5500, 1500 + (reply ? reply.length : 30) * 25 + Math.random() * 1000); await new Promise((r) => setTimeout(r, Math.max(0, want - (Date.now() - t0))));
       send(reply ? { reply } : {});
     });
     return;
