@@ -51,7 +51,7 @@ async function askGemini(contents) {
           generationConfig: { maxOutputTokens: 400, temperature: 0.9 }
         })
       });
-      if (r.status === 429 || r.status === 403) { console.log("Gemini limit/denied", r.status, (await r.text()).slice(0, 300)); console.log("Gemini limit/denied", r.status, (await r.text()).slice(0, 300)); cooldown.set(key, Date.now() + 300000); continue; }
+      if (r.status === 429 || r.status === 403) { console.log("Gemini limit/denied", r.status, (await r.text()).slice(0, 300)); cooldown.set(key, Date.now() + 300000); continue; }
       if (!r.ok) { console.log("Gemini error", r.status, (await r.text()).slice(0, 300)); continue; }
       const j = await r.json();
       const parts = j.candidates?.[0]?.content?.parts || [];
@@ -87,7 +87,7 @@ const server = http.createServer((req, res) => {
         .filter((m) => m.parts[0].text);
       while (contents.length && contents[0].role !== "user") contents.shift();
       if (!contents.length) return send({});
-      const t0 = Date.now(); const t0 = Date.now(); const reply = await askGemini(contents); const want = Math.min(5500, 1500 + (reply ? reply.length : 30) * 25 + Math.random() * 1000); await new Promise((r) => setTimeout(r, Math.max(0, want - (Date.now() - t0)))); const want = Math.min(5500, 1500 + (reply ? reply.length : 30) * 25 + Math.random() * 1000); await new Promise((r) => setTimeout(r, Math.max(0, want - (Date.now() - t0))));
+      const t0 = Date.now(); const reply = await askGemini(contents); const want = Math.min(5500, 1500 + (reply ? reply.length : 30) * 25 + Math.random() * 1000); await new Promise((r) => setTimeout(r, Math.max(0, want - (Date.now() - t0))));
       send(reply ? { reply } : {});
     });
     return;
