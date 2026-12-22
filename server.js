@@ -3,6 +3,7 @@ const { WebSocket, WebSocketServer } = require("ws");
 
 const UPSTREAM = process.env.SERVER_URL.replace(/^http/, "ws").replace(/\/+$/, "");
 const ORIGIN = process.env.ALLOWED_ORIGIN;
+const APP_KEY = process.env.APP_KEY;
 const MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash-lite";
 const KEYS = Object.entries(process.env)
   .filter(([k]) => k.startsWith("GEMINI_API_KEY"))
@@ -64,7 +65,7 @@ async function askGemini(contents) {
 
 const server = http.createServer((req, res) => {
   if (req.url === "/bot") {
-    if (req.headers.origin !== ORIGIN) { res.writeHead(403); return res.end(); }
+    if (!(req.headers.origin === ORIGIN || (APP_KEY && req.headers["x-app-key"] === APP_KEY))) { res.writeHead(403); return res.end(); }
     const cors = {
       "Access-Control-Allow-Origin": ORIGIN,
       "Access-Control-Allow-Headers": "Content-Type",
@@ -98,7 +99,7 @@ const server = http.createServer((req, res) => {
 new WebSocketServer({
   server,
   maxPayload: 65536,
-  verifyClient: ({ origin }) => origin === ORIGIN
+  verifyClient: ({ origin, req }) => origin === ORIGIN || !!(APP_KEY && req.headers["x-app-key"] === APP_KEY)
 }).on("connection", (client, req) => {
   if (!req.url.startsWith("/v1/ws?")) return client.close();
   const up = new WebSocket(UPSTREAM + req.url);
