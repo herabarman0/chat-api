@@ -9,7 +9,10 @@ const APP_KEY = process.env.APP_KEY;
 const TOKEN_SECRET = process.env.TOKEN_SECRET || crypto.randomBytes(32).toString("hex");
 const ACCESS_TTL_SEC = 15 * 60;          // 15 minutes
 const REFRESH_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
-
+const DEVICE_MAX = 2;                    // সর্বোচ্চ ২টি ডিভাইস
+const OTP_TTL_MS = 120_000;              // OTP মেয়াদ ২ মিনিট
+const BLOCK_TTL_MS = 15 * 60_000;        // অটো-ব্লক ১৫ মিনিট
+const MAX_OTP_FAILS = 5;                 // ৫ বার ভুল করলে ব্লক
 const MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash-lite";
 const KEYS = Object.entries(process.env)
   .filter(([k]) => k.startsWith("GEMINI_API_KEY"))
@@ -28,6 +31,8 @@ let next = 0;
 const cooldown = new Map();
 const hits = new Map();
 const authHits = new Map();
+const accounts = new Map(); // nodeId -> { devices: [], otp: null }
+const ipBlocks = new Map(); // ip -> { fails, until }
 
 function getClientIp(req) {
   return String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "")
@@ -60,6 +65,13 @@ setInterval(() => {
   for (const [k, v] of hits) if (n > v.day) hits.delete(k);
   for (const [k, v] of authHits) if (n > v.day) authHits.delete(k);
 }, 3600000);
+
+// মেয়াদোত্তীর্ণ OTP ও IP ব্লক পরিষ্কার রাখা (সার্ভারে চাপ কম থাকে)
+setInterval(() => {
+  const n = Date.now();
+  for (const [ip, b] of ipBlocks) if (b.until && n > b.until) ipBlocks.delete(ip);
+  for (const [, a] of accounts) if (a.otp && n > a.otp.exp) a.otp = null;
+}, 10 * 60_000);
 
 function signToken(payloadObj) {
   const payload = Buffer.from(JSON.stringify(payloadObj)).toString("base64url");
@@ -169,7 +181,7 @@ async function askGemini(contents) {
 const server = http.createServer(async (req, res) => {
   const pathname = (req.url || "").split("?")[0];
 
-  // ১) অ্যাপের জন্য স্বল্পমেয়াদি অ্যাক্সেস ও রিফ্রেশ টোকেন ইস্যু
+  // ১) অ্যাপের জন্য স্বল্পমেয়াদি অ্যাক্সেস ও রিফ্রেশ টোকেন ইস্যু
   if (pathname === "/auth/token") {
     const headers = { "Content-Type": "application/json" };
     if (req.method === "OPTIONS") { res.writeHead(204, headers); return res.end(); }
@@ -180,13 +192,13 @@ const server = http.createServer(async (req, res) => {
     }
     const body = await readJsonBody(req, 4096);
     if (!body) { res.writeHead(400, headers); return res.end("{}"); }
-    // ভবিষ্যতে Play Store পাবলিশের সময় এখানে Google Play Integrity যাচাই যোগ করা যাবে
+    // ভবিষ্যতে Play Store পাবলিশের সময় এখানে Google Play Integrity যাচাই যোগ করা যাবে
     const tokens = issueTokenPair(body.deviceId);
     res.writeHead(200, headers);
     return res.end(JSON.stringify(tokens));
   }
 
-  // ২) রিফ্রেশ টোকেন দিয়ে নতুন অ্যাক্সেস টোকেন নেওয়া
+  // ২) রিফ্রেশ টোকেন দিয়ে নতুন অ্যাক্সেস টোকেন নেওয়া
   if (pathname === "/auth/refresh") {
     const headers = { "Content-Type": "application/json" };
     if (req.method === "OPTIONS") { res.writeHead(204, headers); return res.end(); }
@@ -206,7 +218,101 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify(tokens));
   }
 
-  // ৩) /bot (ওয়েবসাইটের ORIGIN চেক অপরিবর্তিত + অ্যাপের Bearer টোকেন সাপোর্ট)
+  // ২.৫) ২-ডিভাইস লিমিট, ৬ সংখ্যার OTP ও IP অটো-ব্লক (হালকা in-memory সিস্টেম)
+  if (pathname.startsWith("/device/")) {
+    const headers = { "Content-Type": "application/json" };
+    const replyJson = (code, obj) => { res.writeHead(code, headers); return res.end(JSON.stringify(obj)); };
+    if (req.method === "OPTIONS") { res.writeHead(204, headers); return res.end(); }
+    if (req.method !== "POST") return replyJson(405, { ok: false, status: "DENIED", reason: "Method not allowed" });
+    if (!verifyBearer(req)) return replyJson(401, { ok: false, status: "DENIED", reason: "Unauthorized" });
+
+    const ip = getClientIp(req);
+    const blk = ipBlocks.get(ip);
+    if (blk && blk.until > Date.now()) {
+      return replyJson(429, { ok: false, status: "BLOCKED", reason: "IP temporarily blocked" });
+    }
+
+    const body = await readJsonBody(req, 8192);
+    const nodeId = String(body?.nodeId || "").trim().toUpperCase();
+    const deviceId = String(body?.deviceId || "").trim().slice(0, 64);
+    if (!nodeId || !deviceId) {
+      return replyJson(400, { ok: false, status: "DENIED", reason: "Missing fields" });
+    }
+
+    let acc = accounts.get(nodeId);
+    if (!acc) { acc = { devices: [], otp: null }; accounts.set(nodeId, acc); }
+
+    if (pathname === "/device/register") {
+      if (!acc.devices.length) {
+        acc.devices.push({
+          deviceId,
+          label: String(body?.label || "Phone").slice(0, 32),
+          ip,
+          linkedAtMs: Date.now(),
+          isPrimary: true
+        });
+      }
+      return replyJson(200, { ok: true, devices: acc.devices });
+    }
+
+    if (pathname === "/device/list") {
+      return replyJson(200, { ok: true, devices: acc.devices });
+    }
+
+    if (pathname === "/device/remove") {
+      const target = String(body?.targetDeviceId || "").trim();
+      const isPrimary = acc.devices.some((d) => d.deviceId === deviceId && d.isPrimary);
+      if (!isPrimary) return replyJson(403, { ok: false, status: "DENIED", reason: "Primary device required" });
+      acc.devices = acc.devices.filter((d) => d.isPrimary || d.deviceId !== target);
+      return replyJson(200, { ok: true, devices: acc.devices });
+    }
+
+    if (pathname === "/device/otp/create") {
+      const isPrimary = acc.devices.some((d) => d.deviceId === deviceId && d.isPrimary);
+      if (!isPrimary) return replyJson(403, { ok: false, status: "DENIED", reason: "Primary device required" });
+      if (acc.devices.length >= DEVICE_MAX) {
+        return replyJson(403, { ok: false, status: "LIMIT_REACHED", reason: "Max 2 devices" });
+      }
+      const otp = String(crypto.randomInt(100000, 1000000));
+      acc.otp = {
+        hash: crypto.createHash("sha256").update(`${nodeId}:${otp}`).digest("hex"),
+        exp: Date.now() + OTP_TTL_MS
+      };
+      return replyJson(200, { ok: true, otp, expiresInSec: 120, deviceCount: acc.devices.length, maxDevices: DEVICE_MAX });
+    }
+
+    if (pathname === "/device/otp/verify") {
+      const code = String(body?.otp || "").replace(/\D/g, "");
+      if (!acc.devices.some((d) => d.deviceId === deviceId) && acc.devices.length >= DEVICE_MAX) {
+        return replyJson(403, { ok: false, status: "LIMIT_REACHED", reason: "Max 2 devices" });
+      }
+      const hash = crypto.createHash("sha256").update(`${nodeId}:${code}`).digest("hex");
+      if (!acc.otp || Date.now() > acc.otp.exp || acc.otp.hash !== hash) {
+        const fails = (blk?.fails || 0) + 1;
+        ipBlocks.set(ip, { fails, until: fails >= MAX_OTP_FAILS ? Date.now() + BLOCK_TTL_MS : 0 });
+        return replyJson(fails >= MAX_OTP_FAILS ? 429 : 403, {
+          ok: false,
+          status: fails >= MAX_OTP_FAILS ? "BLOCKED" : "DENIED",
+          reason: fails >= MAX_OTP_FAILS ? "Too many wrong OTPs; IP blocked for 15 min" : "Invalid or expired OTP"
+        });
+      }
+      acc.otp = null;
+      ipBlocks.delete(ip);
+      acc.devices = acc.devices.filter((d) => d.deviceId !== deviceId);
+      acc.devices.push({
+        deviceId,
+        label: String(body?.label || "2nd Phone").slice(0, 32),
+        ip,
+        linkedAtMs: Date.now(),
+        isPrimary: false
+      });
+      return replyJson(200, { ok: true, devices: acc.devices });
+    }
+
+    return replyJson(404, { ok: false, status: "DENIED", reason: "Unknown device route" });
+  }
+
+  // ৩) /bot (ওয়েবসাইটের ORIGIN চেক অপরিবর্তিত + অ্যাপের Bearer টোকেন সাপোর্ট)
   if (pathname === "/bot") {
     if (!(req.headers.origin === ORIGIN || verifyBearer(req) || (APP_KEY && req.headers["x-app-key"] === APP_KEY))) {
       res.writeHead(403);
@@ -220,19 +326,16 @@ const server = http.createServer(async (req, res) => {
     };
     if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
     if (req.method !== "POST") { res.writeHead(405, cors); return res.end("{}"); }
-
     const ip = getClientIp(req);
     const bodyObj = await readJsonBody(req, 20000);
     const send = (o) => { res.writeHead(200, cors); res.end(JSON.stringify(o)); };
     if (!allowed(ip)) return send({ reply: "আপনি অনেক দ্রুত মেসেজ পাঠাচ্ছেন, একটু পরে আবার লিখুন।" });
-
     let hist = bodyObj && Array.isArray(bodyObj.history) ? bodyObj.history : [];
     const contents = hist.slice(-12)
       .map((m) => ({ role: m.role === "bot" ? "model" : "user", parts: [{ text: String(m.text || "").slice(0, 500) }] }))
       .filter((m) => m.parts[0].text);
     while (contents.length && contents[0].role !== "user") contents.shift();
     if (!contents.length) return send({});
-
     const t0 = Date.now();
     const reply = await askGemini(contents);
     const want = 6000 + Math.random() * 2000;
