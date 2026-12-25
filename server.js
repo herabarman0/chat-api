@@ -190,6 +190,11 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(429, headers);
       return res.end(JSON.stringify({ error: "too_many_requests" }));
     }
+    // REQUIRE_APP_KEY=1 দিলে শুধু অ্যাপের কী থাকা অনুরোধই টোকেন পাবে
+    if (process.env.REQUIRE_APP_KEY === "1" && !(APP_KEY && req.headers["x-app-key"] === APP_KEY)) {
+      res.writeHead(403, headers);
+      return res.end("{}");
+    }
     const body = await readJsonBody(req, 4096);
     if (!body) { res.writeHead(400, headers); return res.end("{}"); }
     // ভবিষ্যতে Play Store পাবলিশের সময় এখানে Google Play Integrity যাচাই যোগ করা যাবে
@@ -347,6 +352,9 @@ const server = http.createServer(async (req, res) => {
   res.end("OK");
 });
 
+// প্রতি IP-তে সংযোগ আর প্রতি সংযোগে মেসেজের সীমা
+const conns = new Map();
+
 new WebSocketServer({
   server,
   maxPayload: 65536,
@@ -354,7 +362,17 @@ new WebSocketServer({
     origin === ORIGIN || verifyBearer(req) || !!(APP_KEY && req.headers["x-app-key"] === APP_KEY)
 }).on("connection", (client, req) => {
   if (!req.url.startsWith("/v1/ws?")) return client.close();
-  const up = new WebSocket(UPSTREAM + req.url);
+  const ip = getClientIp(req);
+  const open = (conns.get(ip) || 0) + 1;
+  if (open > 30) return client.close(1013);
+  conns.set(ip, open);
+  client.on("close", () => { const left = conns.get(ip) - 1; if (left > 0) conns.set(ip, left); else conns.delete(ip); });
+  let count = 0, since = Date.now();
+  client.on("message", () => {
+    if (Date.now() - since > 10000) { count = 0; since = Date.now(); }
+    if (++count > 100) client.terminate();
+  });
+  const up = new WebSocket(UPSTREAM + req.url, { headers: process.env.PROXY_SECRET ? { "x-proxy-secret": process.env.PROXY_SECRET } : {} });
   const queue = [];
   client.on("message", (d) => {
     if (up.readyState === WebSocket.OPEN) up.send(d.toString());
